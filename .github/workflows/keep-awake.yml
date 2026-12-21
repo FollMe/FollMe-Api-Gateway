@@ -1,24 +1,37 @@
 # Render's free plan puts a service to sleep after 15 minutes without
-# requests, and the first visitor then waits about a minute. This pings
-# the gateway every 10 minutes so the gateway, the main service and the
-# comment service stay awake. Each runs in its own Render account, so each
-# has its own 750 free hours a month, enough to run all month.
+# requests. GitHub's schedule is far too irregular for a 10-minute cron
+# (runs came 3-5 hours apart), so one run stays up for almost 6 hours and
+# pings every 9 minutes, then starts the next run itself. The hourly
+# schedule only restarts the chain if it ever breaks; the concurrency group
+# keeps a single run going at a time.
 #
-# GitHub may run a scheduled job a few minutes late, and turns schedules
-# off in a public repo after 60 days without commits.
+# Each service runs in its own Render account, so each has its own 750 free
+# hours a month, enough to stay up all month.
 name: Keep services awake
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
+
+concurrency:
+  group: keep-awake
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
 
 jobs:
   ping:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 358
     steps:
-      - name: Ping main service through the gateway
-        run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 -o /dev/null -w "%{http_code}\n" https://follme-gateway-api-l4wl.onrender.com/api/health
-      - name: Ping comment service through the gateway
-        run: curl -fsS --retry 3 --retry-delay 20 --max-time 90 -o /dev/null -w "%{http_code}\n" https://follme-gateway-api-l4wl.onrender.com/comment-svc/api/fortune/day
+      - uses: actions/checkout@v4
+      - name: Ping services every 9 minutes
+        run: .github/scripts/keep-awake.sh
+      - name: Start the next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run keep-awake.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}"
